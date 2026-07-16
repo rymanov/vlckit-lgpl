@@ -277,6 +277,21 @@ buildxcodeproj()
     if [ "$SCARY" = "no" ]; then
         defs="$defs NOSCARYCODECS"
     fi
+    # Aero/SUB-1 toolchain fix (Xcode 26):
+    # VLCKit.xcodeproj hardcodes MACOSX_DEPLOYMENT_TARGET = 10.9. Xcode 14 REMOVED
+    # libarclite (the ARC shim for deployment targets < 10.11), so linking the VLCKit
+    # target fails with:
+    #   clang: error: SDK does not contain 'libarclite' at .../usr/lib/arc/libarclite_macosx.a
+    # Xcode 26 supports 10.13 and up, so pin the macOS deployment target to the lowest
+    # still-supported value. buildxcodeproj only passes IPHONEOS_DEPLOYMENT_TARGET, which
+    # macOS ignores, so the project value would otherwise win.
+    # Scoped to the Xcode target: contribs/libvlc are C and unaffected by ARC, so there is
+    # no reason to invalidate their cached builds.
+    local macosdeploy=""
+    if [ "$MACOS" = "yes" ]; then
+        macosdeploy="MACOSX_DEPLOYMENT_TARGET=10.13"
+    fi
+
 
     xcodebuild archive \
                -project "$1.xcodeproj" \
@@ -286,6 +301,7 @@ buildxcodeproj()
                -archivePath build/"$target"-$PLATFORM$SDK.xcarchive \
                ARCHS="${architectures}" \
                IPHONEOS_DEPLOYMENT_TARGET=${SDK_MIN} \
+               ${macosdeploy} \
                ${bitcodeflag} \
                SKIP_INSTALL=no \
                > ${out}
@@ -406,6 +422,17 @@ buildLibVLC() {
     export VLCSDKROOT=$SDKROOT
 
     EXTRA_CFLAGS="-isysroot ${SDKROOT}"
+    # Aero/SUB-1 toolchain fix (Xcode 26 / clang 21):
+    # clang 21 PREDEFINES TARGET_OS_MAC=1 as a builtin macro. Historically it only
+    # existed via <TargetConditionals.h>. zlib 1.2.13 zutil.h does:
+    #     #if defined(MACOS) || defined(TARGET_OS_MAC)
+    #     #  ifndef fdopen
+    #     #    define fdopen(fd,mode) NULL   /* No fdopen() */
+    # so fdopen is now stubbed to NULL in every TU, and the SDK declaration
+    # "FILE *fdopen(int, const char *)" in _stdio.h:322 parses as "FILE * NULL ...".
+    # Defining fdopen satisfies zlib's own "#ifndef fdopen" guard -- which exists
+    # precisely to mean "the platform already provides fdopen, do not stub it".
+    EXTRA_CFLAGS+=" -Dfdopen=fdopen"
     EXTRA_LDFLAGS="-arch ${ACTUAL_ARCH}"
 
     if [ "$PLATFORM" = "OS" ]; then
@@ -534,6 +561,16 @@ buildLibVLC() {
     export ac_cv_func_aligned_alloc=no
     export ac_cv_func_timespec_get=no
 
+    # Aero/SUB-1: zvbi is DISABLED below (both here and in vlc's own configure).
+    # libzvbi is an LGPL library with GPL files mixed in, and the shipped dylib provably
+    # carried GPL code from it: packet-830.c (GPL-2 ONLY), caption.c and export.c.
+    # Contribs export no vlc_entry_license symbol, so the module-licence gate is blind to
+    # them -- removing only VLC's 8 GPL modules would still convey this GPL code.
+    # Aero has no subtitle support at all (0 VLCKit subtitle API calls; its TSDemuxer
+    # explicitly skips teletext), so dropping teletext costs nothing.
+    # NB: comments must not go inside the bootstrap/configure line-continuation chains --
+    # a '#' after a trailing '\' terminates the command and the next flag becomes a
+    # bare command ("--disable-zvbi: command not found", rc=127).
     export USE_FFMPEG=1
     ../bootstrap --build=${BUILD_TRIPLET} --host=${HOST_TRIPLET} --prefix=${VLCROOT}/contrib/${OSSTYLE}${PLATFORM_IDENTIFIER}-${HOST_TRIPLET}-${ARCH} --disable-gpl \
         --enable-ad-clauses \
@@ -542,7 +579,7 @@ buildLibVLC() {
         --disable-sdl \
         --disable-SDL_image \
         --disable-iconv \
-        --enable-zvbi \
+        --disable-zvbi \
         --disable-kate \
         --disable-caca \
         --disable-gettext \
@@ -671,6 +708,7 @@ buildLibVLC() {
         --disable-nls \
         --disable-sse \
         --disable-notify \
+        --disable-zvbi \
         --enable-live555 \
         --enable-realrtsp \
         --enable-swscale \
@@ -715,6 +753,25 @@ buildLibVLC() {
     cp -R "${VLCROOT}/contrib/${OSSTYLE}${PLATFORM_IDENTIFIER}-${HOST_TRIPLET}-${ARCH}" "${PREFIX}/contribs"
 
     info "Removing unneeded modules"
+    # Aero/SUB-1: the last 8 entries of this list are VLC's 8 GPLv2+ modules.
+    # Verified by disassembling the shipped dylib (243 modules = 235 LGPL + 8 GPL) and
+    # corroborated in source (each carries VLC_MODULE_LICENSE VLC_LICENSE_GPL_2_PLUS).
+    # Statically linked GPL modules make the combined dylib effectively GPLv2+, which a
+    # closed-source app may not convey. Deleting the plugin .a drops the module from
+    # vlc_static_modules[] (the list is generated from the SURVIVING .a files), so it
+    # never reaches the dylib. This is VideoLAN's own practice for their LGPL builds.
+    #
+    # FULL FILENAMES ARE LOAD-BEARING: the match is a substring (find -name *$i*).
+    # Bare `dummy` would delete 10 plugins, incl. the LGPL libadummy/libvdummy/libddummy
+    # fallbacks Aero needs. Simulated over all 497 plugin names: these 8 match exactly 8.
+    #
+    # NOTE: comments MUST stay outside the blacklist="" string -- `for i in ${blacklist}`
+    # word-splits it, so a stray comment word like "a" becomes `find -name *a*` and would
+    # delete every plugin in the tree.
+    #
+    # Why they survived the existing list: `logger` substring-matches only
+    # libconsole_logger/libfile_logger, not libsyslog_plugin.a; `dolby_surround` is only
+    # blacklisted under SCARY=no, and SCARY=yes is the default.
     blacklist="
     stats
     access_bd
@@ -781,6 +838,14 @@ buildLibVLC() {
     fingerprinter
     output_udp
     output_livehttp
+    libdummy_plugin.a
+    libdolby_surround_decoder_plugin.a
+    libmono_plugin.a
+    libsyslog_plugin.a
+    libvod_rtsp_plugin.a
+    libstream_out_cycle_plugin.a
+    libstream_out_rtp_plugin.a
+    librotate_plugin.a
     "
 
     if [ "$SCARY" = "no" ]; then

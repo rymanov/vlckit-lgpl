@@ -1,0 +1,66 @@
+From 7087415e3a95c1ea53381af59056367f2d311b94 Mon Sep 17 00:00:00 2001
+From: Mike Rymanov <mike@rymanov.com>
+Date: Thu, 16 Jul 2026 06:46:16 +0300
+Subject: [PATCH] contrib: png: fix build against Xcode 26 / clang 21
+
+clang 21 predefines TARGET_OS_MAC=1 as a compiler builtin; historically it came
+only from <TargetConditionals.h>, which libpng does not include. libpng 1.6.37
+pngpriv.h:521 reads defined(TARGET_OS_MAC) as Classic Mac OS and includes <fp.h>,
+absent since Mac OS 9, so every TU fails: fatal error: 'fp.h' file not found.
+
+Patch the test rather than force-include <math.h> via CFLAGS: -include math.h
+does fix the compile, but it also reaches configure, where AC_CHECK_LIB(m,pow)
+compiles "char pow ();" and clashes with the real prototype, giving
+"configure: error: cannot find pow".
+---
+ .../src/png/aero-xcode26-target-os-mac.patch  | 25 +++++++++++++++++++
+ contrib/src/png/rules.mak                     |  1 +
+ 2 files changed, 26 insertions(+)
+ create mode 100644 contrib/src/png/aero-xcode26-target-os-mac.patch
+
+diff --git a/contrib/src/png/aero-xcode26-target-os-mac.patch b/contrib/src/png/aero-xcode26-target-os-mac.patch
+new file mode 100644
+index 0000000000..16817a4ec8
+--- /dev/null
++++ b/contrib/src/png/aero-xcode26-target-os-mac.patch
+@@ -0,0 +1,25 @@
++Fix libpng build against Xcode 26 / clang 21.
++
++clang 21 predefines TARGET_OS_MAC=1 as a compiler builtin. Historically that
++macro was only defined by <TargetConditionals.h>, which libpng never includes,
++so this test was false on every Apple platform since OS X shipped.
++
++pngpriv.h uses defined(TARGET_OS_MAC) alongside __MWERKS__/applec/THINK_C/__SC__
++to mean "Classic Mac OS" (System 7 era) and then includes <fp.h> -- a header
++that has not existed since Mac OS 9. On Xcode 26 every translation unit now
++fails with: fatal error: 'fp.h' file not found.
++
++Drop TARGET_OS_MAC from the Classic Mac OS test so modern Apple builds take the
++<math.h> branch, which is what they have always taken in practice.
++
++--- png/pngpriv.h.orig
+++++ png/pngpriv.h
++@@ -518,7 +518,7 @@
++ #  include <float.h>
++ 
++ #  if (defined(__MWERKS__) && defined(macintosh)) || defined(applec) || \
++-    defined(THINK_C) || defined(__SC__) || defined(TARGET_OS_MAC)
+++    defined(THINK_C) || defined(__SC__)
++    /* We need to check that <math.h> hasn't already been included earlier
++     * as it seems it doesn't agree with <fp.h>, yet we should really use
++     * <fp.h> if possible.
+diff --git a/contrib/src/png/rules.mak b/contrib/src/png/rules.mak
+index 7a8db11d5a..1dc6067a40 100644
+--- a/contrib/src/png/rules.mak
++++ b/contrib/src/png/rules.mak
+@@ -17,6 +17,7 @@ png: libpng-$(PNG_VERSION).tar.xz .sum-png
+ 	$(APPLY) $(SRC)/png/winrt.patch
+ 	$(APPLY) $(SRC)/png/bins.patch
+ 	$(APPLY) $(SRC)/png/automake.patch
++	$(APPLY) $(SRC)/png/aero-xcode26-target-os-mac.patch
+ 	$(call pkg_static,"libpng.pc.in")
+ 	$(MOVE)
+ 
+-- 
+2.50.1 (Apple Git-155)
+

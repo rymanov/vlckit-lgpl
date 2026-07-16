@@ -1,0 +1,8 @@
+#!/bin/sh
+# Shim: macOS 26 ships /sbin/sha512sum "(Darwin) 1.0", which is NOT GNU coreutils.
+# VLC 3.0.21 probes for sha512sum (extras/tools/tools.mak:28 via `command -v`,
+# contrib/src/main.mak:258 via `--version`) and, on finding it, uses GNU syntax
+# (`-c` / `--check` reading the checksum list from stdin) which Apple's does not
+# support. Before macOS 26 the probes failed and VLC fell back to `shasum -a 512`.
+# Delegate to shasum, which is exactly that fallback. Keeps the VLC tree unpatched.
+exec /usr/bin/shasum -a 512 "$@"
