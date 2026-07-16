@@ -1,3 +1,27 @@
+> ## This is Aero's LGPL-only fork of VLCKit
+>
+> **[→ Read `aero/README.md` for what changed, how to build it, and how to verify it.](aero/README.md)**
+>
+> This branch (`aero-lgpl-3.6.0`) is the **LGPL corresponding source** for the VLCKit binary
+> shipped inside [Aero](https://aeroplay.tv). It forks upstream VLCKit tag `3.6.0`; the entire
+> delta is 6 files — `git diff 3.6.0..aero-lgpl-3.6.0`.
+>
+> **Why it exists:** official VLCKit binaries are *not* LGPL-only. Disassembling the 3.6.0 dylib
+> shows **243 modules = 235 LGPL-2.1+ and 8 GPLv2+**, plus GPL code from **libzvbi**
+> (`packet-830.c` is GPL-2-only). A dylib mixing GPL and LGPL is effectively GPLv2+, which a
+> closed-source application may not convey. See
+> [videolan/vlc#26153](https://code.videolan.org/videolan/vlc/-/issues/26153).
+>
+> This build removes them: **234 modules, all LGPL-2.1+, contribs clean**, verified by
+> `aero/vlc-licence-gate.py` reading each module's licence out of the disassembly.
+>
+> It also carries the fixes needed to build a 2024 stack on **Xcode 26 / clang 21**.
+>
+> Upstream, unmodified, lives at <https://code.videolan.org/videolan/VLCKit>.
+> Everything below this line is upstream's own README.
+
+---
+
 # VLCKit
 
 **VLCKit** is a generic multimedia library for any audio or video playback needs on macOS, iOS and tvOS.
